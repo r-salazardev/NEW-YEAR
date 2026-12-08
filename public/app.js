@@ -8,7 +8,8 @@ const nav = { bar: $('#navbar'), leading: $('#nav-leading'), title: $('#nav-titl
 
 let state = null; // /api/state
 let mine = []; // mis quinielas
-let myReceiver = null; // { name, family } cuando ya saqué papelito
+let myReceiver = null; // { name, family, note, wishes } cuando ya saqué papelito
+let myWishes = []; // mis ideas de regalo
 let view = 'loading'; // login | home | editor
 let search = '';
 let slipFlipped = false;
@@ -57,15 +58,18 @@ async function load({ keepScroll = false } = {}) {
     if (!state.me) {
       mine = [];
       myReceiver = null;
+      myWishes = [];
       renderLogin();
       return;
     }
-    const [q, d] = await Promise.all([
+    const [q, d, w] = await Promise.all([
       api('/api/quinielas/mine'),
       state.me.hasDrawn ? api('/api/my-draw') : Promise.resolve({ receiver: null }),
+      api('/api/wishes'),
     ]);
     mine = q;
     myReceiver = d.receiver;
+    myWishes = w;
     const y = window.scrollY;
     await renderHome();
     if (keepScroll) window.scrollTo(0, y);
@@ -344,7 +348,8 @@ async function renderHome() {
       'home',
       `${hero({ eyebrow: state.eventName, title: `Hola, ${firstName(me.name)}` })}
        <div class="hero-card"><div class="glyph gray">${icon('hourglass')}</div><h2>Todavía no empezamos</h2>
-       <p>El organizador está terminando la lista de invitados. Esta página se actualizará sola cuando todo esté listo.</p></div>`
+       <p>El organizador está terminando la lista de invitados. Esta página se actualizará sola cuando todo esté listo.</p></div>
+       ${myWishesHTML()}`
     );
     return;
   }
@@ -388,12 +393,13 @@ async function renderHome() {
           ? `<section class="section"><div class="section-header big"><h2>Mis quinielas</h2></div><div class="group">${qRows}</div>
               <p class="section-footer">Toca una quiniela para verla, editarla o eliminarla.</p></section>`
           : ''
-      }`;
+      }
+      ${myWishesHTML()}`;
   } else {
     // Prioridad: a quién le regalas.
     const papel = me.hasDrawn
       ? myReceiver
-        ? `<section class="section"><div class="section-header big"><h2>Tu papelito</h2></div>${slipHTML(myReceiver, slipFlipped)}</section>`
+        ? `<section class="section"><div class="section-header big"><h2>Tu papelito</h2></div>${slipHTML(myReceiver, slipFlipped)}${theirWishesHTML(myReceiver)}</section>`
         : ''
       : `<section class="section"><div class="hero-card">
           <div class="glyph">${icon('gift')}</div>
@@ -408,7 +414,7 @@ async function renderHome() {
           <p class="section-footer">Ya no se pueden modificar: se cerraron cuando inició el sorteo.</p>
         </details></section>`
       : '';
-    main = papel + misQ;
+    main = papel + myWishesHTML() + misQ;
   }
 
   setView(
@@ -477,6 +483,140 @@ function flipSlip(btn) {
   btn.setAttribute('aria-pressed', slipFlipped);
   btn.setAttribute('aria-label', slipFlipped ? 'Ocultar papelito' : 'Ver papelito');
   $('.slip-front', btn)?.setAttribute('aria-hidden', !slipFlipped);
+  const ideas = !btn.closest('dialog') && $('#their-wishes');
+  if (ideas) ideas.hidden = !slipFlipped;
+}
+
+// ===========================================================================
+// Ideas de regalo: cada quien deja las suyas y sólo las ve quien le regala, debajo de su papelito.
+// ===========================================================================
+const MAX_WISHES = 8;
+const wishHost = (url) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return '';
+  }
+};
+const wishTitle = (w) => w.text || `Enlace de ${wishHost(w.url)}`;
+
+/** Mis ideas: tarjeta para empezar o lista para editar. Va debajo de lo principal de cada fase. */
+function myWishesHTML() {
+  const n = myWishes.length;
+  if (!n) {
+    return `<section class="section"><div class="wish-card">
+        <span class="wish-glyph">${icon('sparkles')}</span>
+        <h2>Ayuda a quien te va a regalar</h2>
+        <p>Deja ideas de lo que te gustaría recibir. Sólo las verá la persona que te saque en su papelito.</p>
+        <button class="btn tinted block" type="button" id="add-wish">${icon('plus')} Agregar una idea</button>
+      </div></section>`;
+  }
+  const rows = myWishes
+    .map(
+      (w) => `<button class="cell has-icon" type="button" data-wish="${w.id}">
+        <span class="icon-tile ${w.url ? 'indigo' : 'orange'}">${icon(w.url ? 'link' : 'sparkles')}</span>
+        <span class="cell-body"><span class="cell-title wish-text">${esc(wishTitle(w))}</span>${
+          w.url && w.text ? `<span class="cell-sub">${esc(wishHost(w.url))}</span>` : ''
+        }</span>
+        <span class="cell-trailing">${icon('chevronRight', 'chevron')}</span>
+      </button>`
+    )
+    .join('');
+  return `<section class="section"><div class="section-header big"><h2>Tus ideas de regalo</h2><span>${n} de ${MAX_WISHES}</span></div>
+      <div class="group">${rows}${
+        n < MAX_WISHES
+          ? `<button class="cell accent has-icon" type="button" id="add-wish"><span class="icon-tile add-tile">${icon('plus')}</span><span class="cell-body cell-title">Agregar otra idea</span></button>`
+          : ''
+      }</div>
+      <p class="section-footer">Sólo las verá la persona que te saque en su papelito. Toca una idea para cambiarla o borrarla.</p></section>`;
+}
+
+/** Ideas de a quien le regalo. Son parte del secreto: sólo se ven con el papelito volteado. */
+function theirWishesHTML(r) {
+  const ws = r.wishes || [];
+  const name = firstName(r.name);
+  const body = ws.length
+    ? `<div class="group">${ws
+        .map((w) =>
+          w.url
+            ? `<a class="cell has-icon" href="${esc(w.url)}" target="_blank" rel="noopener noreferrer nofollow">
+                <span class="icon-tile indigo">${icon('link')}</span>
+                <span class="cell-body"><span class="cell-title wish-text">${esc(wishTitle(w))}</span><span class="cell-sub">${esc(wishHost(w.url))}</span></span>
+                <span class="cell-trailing">${icon('external')}</span></a>`
+            : `<div class="cell has-icon"><span class="icon-tile orange">${icon('sparkles')}</span>
+                <span class="cell-body"><span class="cell-title wish-text">${esc(w.text)}</span></span></div>`
+        )
+        .join('')}</div>`
+    : `<p class="wish-empty">${esc(name)} todavía no deja ideas de regalo. Si agrega alguna, aparecerá aquí.</p>`;
+  return `<div class="their-wishes" id="their-wishes"${slipFlipped ? '' : ' hidden'}>
+      <div class="section-header"><h2>Ideas de ${esc(name)}</h2>${ws.length ? `<span>${ws.length}</span>` : ''}</div>${body}</div>`;
+}
+
+function openWishSheet(w = null) {
+  sheet(
+    (panel, close) => {
+      panel.innerHTML = `
+        ${ui.sheetBar(w ? 'Tu idea' : 'Nueva idea', 'Cancelar')}
+        <form id="wish-form" autocomplete="off" novalidate>
+          <div class="section"><div class="section-header"><h2>¿Qué te gustaría?</h2><span id="w-count"></span></div>
+            <div class="group"><label class="cell"><input class="field-inline wish-input" id="w-text" maxlength="120" enterkeyhint="next"
+              placeholder="Ej. una taza, talla M, algo de Harry Potter" aria-label="Tu idea de regalo" value="${esc(w?.text || '')}" data-autofocus></label></div>
+            <p class="section-footer">Puede ser algo concreto o sólo una pista: tu talla, color favorito o lo que coleccionas.</p></div>
+          <div class="section"><div class="section-header"><h2>Enlace <span class="muted">(opcional)</span></h2></div>
+            <div class="group"><label class="cell has-icon"><span class="icon-tile indigo">${icon('link')}</span><input class="field-inline wish-input" id="w-url" type="url" inputmode="url"
+              autocapitalize="off" spellcheck="false" enterkeyhint="done" placeholder="Pega un enlace de la tienda" aria-label="Enlace de la idea" value="${esc(w?.url || '')}"></label></div>
+            <p class="section-footer">De Amazon, Mercado Libre, Liverpool o cualquier tienda. Quien te regale podrá abrirlo.</p></div>
+          <button class="btn block" type="submit" id="w-save" disabled style="margin-top:20px">${w ? 'Guardar cambios' : 'Guardar idea'}</button>
+        </form>
+        ${
+          w
+            ? `<div class="section" style="margin-top:16px"><div class="group"><button class="cell destructive" type="button" id="w-del">Borrar idea</button></div></div>`
+            : ''
+        }`;
+      const text = $('#w-text', panel);
+      const url = $('#w-url', panel);
+      const save = $('#w-save', panel);
+      const sync = () => {
+        const t = text.value.trim();
+        const u = url.value.trim();
+        save.disabled = (!t && !u) || (w && t === (w.text || '') && u === (w.url || ''));
+        const left = 120 - text.value.length;
+        $('#w-count', panel).textContent = left <= 30 ? `${left}` : '';
+      };
+      sync();
+      text.addEventListener('input', sync);
+      url.addEventListener('input', sync);
+      text.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          url.focus();
+        }
+      });
+      $('[data-close]', panel).addEventListener('click', () => close());
+      $('#wish-form', panel).addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (save.disabled) return;
+        busy(save, async () => {
+          const body = { text: text.value, url: url.value };
+          const r = await act(() => api(w ? `/api/wishes/${w.id}` : '/api/wishes', { method: w ? 'PUT' : 'POST', body }));
+          if (!r) return;
+          close();
+          toast(w ? 'Idea actualizada' : 'Idea guardada');
+          await load({ keepScroll: true });
+        });
+      });
+      $('#w-del', panel)?.addEventListener('click', async () => {
+        const ok = await confirm('¿Borrar esta idea?', 'Quien te regale ya no la verá.', { confirmLabel: 'Borrar', destructive: true });
+        if (!ok) return;
+        const r = await act(() => api(`/api/wishes/${w.id}`, { method: 'DELETE' }));
+        if (!r) return;
+        close();
+        toast('Idea borrada');
+        await load({ keepScroll: true });
+      });
+    },
+    { label: w ? 'Tu idea de regalo' : 'Nueva idea de regalo' }
+  );
 }
 
 async function renderResults() {
@@ -537,6 +677,9 @@ app.addEventListener('click', async (e) => {
   const slip = t.closest('#slip');
   if (slip) return flipSlip(slip);
   if (t.closest('#new-q')) return openEditor();
+  if (t.closest('#add-wish')) return openWishSheet();
+  const wish = t.closest('[data-wish]');
+  if (wish) return openWishSheet(myWishes.find((x) => x.id === Number(wish.dataset.wish)));
   const q = t.closest('[data-quiniela]');
   if (q) return openQuinielaSheet(mine.find((x) => x.id === Number(q.dataset.quiniela)));
   const drawBtn = t.closest('#draw');
@@ -635,6 +778,11 @@ function revealSheet(receiver) {
       panel.innerHTML = `
         <div class="pin-head" style="padding-top:12px"><h2>Tu papelito</h2><p>Guárdalo en secreto hasta el intercambio.</p></div>
         <div style="margin:24px 0 8px">${slipHTML(receiver, false)}</div>
+        ${
+          receiver.wishes?.length
+            ? `<p class="reveal-ideas">${icon('sparkles')}<span>Te dejó ${plural(receiver.wishes.length, 'idea', 'ideas')} de regalo. Las verás debajo de tu papelito.</span></p>`
+            : ''
+        }
         <button class="btn block" type="button" data-close style="margin-top:20px">Listo</button>`;
       const s = $('#slip', panel);
       s.addEventListener('click', () => flipSlip(s));
@@ -962,7 +1110,7 @@ async function poll() {
     next.minQuinielas !== prev.minQuinielas ||
     next.quinielaCostCents !== prev.quinielaCostCents ||
     next.paymentContact !== prev.paymentContact ||
-    (next.me && prev.me && (next.me.hasDrawn !== prev.me.hasDrawn || next.me.quinielas !== prev.me.quinielas)) ||
+    (next.me && prev.me && (next.me.hasDrawn !== prev.me.hasDrawn || next.me.quinielas !== prev.me.quinielas || next.me.ideasSig !== prev.me.ideasSig)) ||
     (!next.me && JSON.stringify(next.guests) !== JSON.stringify(prev.guests));
   if (changed) return load({ keepScroll: true });
   state = next;

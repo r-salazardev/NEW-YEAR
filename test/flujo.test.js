@@ -122,6 +122,40 @@ test('flujo completo: lista → quinielas → sorteo → papelitos → resultado
   assert.equal((await call('PUT', `/api/quinielas/${qid}`, { ...me(guests[5]), body: { predictions: good } })).status, 404);
   assert.equal((await call('DELETE', `/api/quinielas/${qid}`, { ...me(guests[5]) })).status, 404);
 
+  // Ideas de regalo: cada quien las suyas, con validación y límite.
+  const wisher = guests[3];
+  const addWish = (body, g = wisher) => call('POST', '/api/wishes', { ...me(g), body });
+  assert.equal((await call('POST', '/api/wishes', { body: { text: 'hola' } })).status, 401);
+  assert.equal((await addWish({ text: '   ' })).status, 400, 'vacía');
+  assert.equal((await addWish({ text: 'x'.repeat(121) })).status, 400, 'muy larga');
+  assert.equal((await addWish({ text: 'algo', url: 'javascript:alert(1)' })).status, 400, 'sólo enlaces web');
+  assert.equal((await addWish({ text: 'algo', url: 'no es enlace' })).status, 400);
+  const w1 = await addWish({ text: '  Una   taza  grande ' });
+  assert.equal(w1.status, 200);
+  assert.equal(w1.data.text, 'Una taza grande');
+  const w2 = await addWish({ text: 'Audífonos', url: 'amazon.com.mx/dp/123' });
+  assert.equal(w2.data.url, 'https://amazon.com.mx/dp/123', 'se completa https://');
+  const w3 = await addWish({ text: 'https://www.liverpool.com.mx/tienda/pdp/1' });
+  assert.deepEqual([w3.data.text, w3.data.url], ['', 'https://www.liverpool.com.mx/tienda/pdp/1'], 'un enlace pegado como texto se toma como enlace');
+  for (let i = 0; i < 5; i++) assert.equal((await addWish({ text: `Idea ${i}` })).status, 200);
+  assert.equal((await addWish({ text: 'la novena' })).status, 400, 'máximo 8');
+  assert.equal((await call('PUT', `/api/wishes/${w1.data.id}`, { ...me(wisher), body: { text: 'Una taza roja' } })).status, 200);
+  assert.equal((await call('PUT', `/api/wishes/${w1.data.id}`, { ...me(guests[5]), body: { text: 'hackeada' } })).status, 404, 'no se editan las de otro');
+  assert.equal((await call('DELETE', `/api/wishes/${w3.data.id}`, { ...me(guests[5]) })).status, 404, 'no se borran las de otro');
+  assert.equal((await call('DELETE', `/api/wishes/${w3.data.id}`, me(wisher))).status, 200);
+  const myW = (await call('GET', '/api/wishes', me(wisher))).data;
+  assert.equal(myW.length, 7);
+  assert.equal(myW[0].text, 'Una taza roja');
+  assert.deepEqual((await call('GET', '/api/wishes', me(guests[5]))).data, [], 'cada quien sólo ve las suyas');
+  assert.ok(!JSON.stringify((await call('GET', '/api/state', me(guests[5]))).data).includes('taza'), 'el estado general no publica ideas');
+  // El organizador las ve y puede borrar una.
+  const admW = (await adm('GET', '/state')).data.guests.find((g) => g.id === wisher.id).wishes;
+  assert.equal(admW.length, 7);
+  const extra = admW.find((w) => w.text === 'Idea 4');
+  assert.equal((await adm('DELETE', `/wishes/${extra.id}`)).status, 200);
+  assert.equal((await adm('DELETE', `/wishes/${extra.id}`)).status, 404);
+  assert.equal((await call('DELETE', `/api/admin/wishes/${admW[0].id}`)).status, 401);
+
   // Antes del sorteo no hay papelitos ni resultados.
   assert.equal((await call('POST', '/api/draw', me(g0))).status, 400);
   assert.equal((await call('GET', '/api/results')).status, 400);
@@ -181,6 +215,21 @@ test('flujo completo: lista → quinielas → sorteo → papelitos → resultado
     assert.equal((await call('GET', '/api/my-draw', me(g))).data.receiver.name, r.data.receiver.name);
   }
   assert.ok(Sorteo.isValidDraw(guests, true, draw), 'el sorteo guardado debe ser válido');
+
+  // Sólo quien le regala a `wisher` ve sus ideas, en su papelito; los demás ven las de su propia persona.
+  const giverOfWisher = guests.find((g) => draw.get(g.id) === wisher.id);
+  const seen = (await call('GET', '/api/my-draw', me(giverOfWisher))).data.receiver.wishes;
+  assert.deepEqual(seen.map((w) => w.text), ['Una taza roja', 'Audífonos', 'Idea 0', 'Idea 1', 'Idea 2', 'Idea 3']);
+  for (const g of guests) {
+    if (g.id === giverOfWisher.id) continue;
+    const r = (await call('GET', '/api/my-draw', me(g))).data.receiver;
+    assert.ok(!JSON.stringify(r.wishes).includes('taza'), `${g.name} no debe ver las ideas de ${wisher.name}`);
+  }
+  // La huella cambia cuando la persona agrega una idea, para que la página de quien regala se actualice.
+  const sig = (await call('GET', '/api/state', me(giverOfWisher))).data.me.ideasSig;
+  assert.ok(sig);
+  assert.equal((await addWish({ text: 'Calcetines navideños' })).status, 200, 'se pueden agregar en cualquier fase');
+  assert.notEqual((await call('GET', '/api/state', me(giverOfWisher))).data.me.ideasSig, sig);
 
   // El papelito respeta qué familias ven la nota.
   const giverOfNoted = guests.find((g) => draw.get(g.id) === noted.id);

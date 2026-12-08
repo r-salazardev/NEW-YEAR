@@ -241,6 +241,7 @@ function peopleHTML() {
               : 'No ha entrado',
             g.quinielas ? plural(g.quinielas, 'quiniela', 'quinielas') : null,
             g.owed_cents ? `debe ${money(g.owed_cents)}` : null,
+            g.wishes?.length ? plural(g.wishes.length, 'idea de regalo', 'ideas de regalo') : null,
             g.note ? `“${g.note}”${g.note_families?.length ? ` (la ${g.note_families.length === 1 ? 've 1 familia' : `ven ${g.note_families.length} familias`})` : ''}` : null,
           ]
             .filter(Boolean)
@@ -333,6 +334,21 @@ function openGuestSheet(g) {
           <p class="section-footer" id="g-note-who"></p>
           <button class="btn block tinted" type="submit" id="g-note-save" disabled style="margin-top:12px">Guardar nota</button>
         </form>
+        <div class="section"><div class="section-header"><h2>Ideas de regalo</h2><span>${g.wishes?.length || 0} de 8</span></div>${
+          g.wishes?.length
+            ? `<div class="group">${g.wishes
+                .map((w) => {
+                  let host = '';
+                  try {
+                    host = w.url ? new URL(w.url).hostname.replace(/^www\./, '') : '';
+                  } catch {}
+                  return `<div class="cell"><span class="cell-body"><span class="cell-title wish-text">${esc(w.text || `Enlace de ${host}`)}</span>${
+                    w.url ? `<span class="cell-sub">${esc(host)}</span>` : ''
+                  }</span><button class="icon-btn wish-del" type="button" data-del-wish="${w.id}" aria-label="Borrar idea">${icon('trash')}</button></div>`;
+                })
+                .join('')}</div>`
+            : '<div class="group"><div class="cell"><span class="cell-body muted">Todavía no deja ideas.</span></div></div>'
+        }<p class="section-footer">Las escribe cada quien desde su página. Sólo las ve quien le regala, debajo de su papelito. Borra alguna sólo si no es apropiada.</p></div>
         ${
           g.claimed_at
             ? `<div class="section"><div class="group"><button class="cell destructive" type="button" id="reset-pin">Restablecer PIN</button></div>
@@ -366,6 +382,18 @@ function openGuestSheet(g) {
           toast(r.note ? 'Nota guardada' : 'Nota borrada');
           await refresh({ quiet: true });
         }).then(syncNote);
+      });
+      panel.addEventListener('click', async (e) => {
+        const b = e.target.closest('[data-del-wish]');
+        if (!b) return;
+        const ok = await confirm('¿Borrar esta idea?', `${g.name} ya no la tendrá en su lista y quien le regala dejará de verla.`, { confirmLabel: 'Borrar', destructive: true });
+        if (!ok) return;
+        const r = await act(() => api(`/wishes/${b.dataset.delWish}`, { method: 'DELETE' }));
+        if (!r) return;
+        g.wishes = g.wishes.filter((w) => w.id !== Number(b.dataset.delWish));
+        b.closest('.cell').remove();
+        toast('Idea borrada');
+        await refresh({ quiet: true });
       });
       $('#reset-pin', panel)?.addEventListener('click', async () => {
         const ok = await confirm(`¿Restablecer el PIN de ${g.name}?`, 'Tendrá que crear uno nuevo la próxima vez que entre.', { confirmLabel: 'Restablecer', destructive: true });

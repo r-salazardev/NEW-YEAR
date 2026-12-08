@@ -1,6 +1,6 @@
 'use strict';
-// Llena el servidor LOCAL con datos de prueba: la lista de la familia, las notas, el costo y de 1 a 3
-// quinielas al azar por invitado, como si todos ya las hubieran llenado. Todos quedan con PIN 1234.
+// Llena el servidor LOCAL con datos de prueba: la lista de la familia, las notas, el costo, de 1 a 3
+// quinielas al azar y de 0 a 3 ideas de regalo por invitado. Todos quedan con PIN 1234.
 //
 //   ADMIN_PASSWORD=demo npm start               # en una terminal
 //   ADMIN_PASSWORD=demo npm run demo            # en otra
@@ -28,6 +28,19 @@ const NOTAS = {
   Dominic: { note: 'Es el hermano de Anette', families: [] },
   Ana: { note: 'Es la hermana de Anette', families: [] },
 };
+
+const IDEAS = [
+  { text: 'Una taza grande para el café' },
+  { text: 'Talla M, me gustan los colores oscuros' },
+  { text: 'Algo de Harry Potter' },
+  { text: 'Audífonos inalámbricos', url: 'https://www.amazon.com.mx/s?k=audifonos+inalambricos' },
+  { text: 'Un libro de misterio' },
+  { text: 'Chocolates o dulces 🍫' },
+  { text: 'Una planta para mi cuarto' },
+  { text: 'Termo para el agua', url: 'https://listado.mercadolibre.com.mx/termo' },
+  { text: 'Calcetines navideños' },
+  { text: 'Un juego de mesa' },
+];
 
 const NOMBRES = ['', 'La buena', 'Corazonada', 'Puro instinto', 'Ahora sí', 'La segura', 'Al tanteo', 'Plan B'];
 
@@ -75,9 +88,18 @@ const pick = (n) => Sorteo.randomInt(n);
   ({ data: st } = await call('GET', '/api/state'));
 
   let total = 0;
+  let ideas = 0;
   for (const g of st.guests) {
     const { r } = await call('POST', '/api/claim', { guestId: g.id, pin: PIN });
     const cookie = r.headers.get('set-cookie').split(';')[0];
+    // De 0 a 3 ideas de regalo (borra las que hubiera de una corrida anterior).
+    const { data: old } = await call('GET', '/api/wishes', undefined, { cookie });
+    for (const w of old) await call('DELETE', `/api/wishes/${w.id}`, undefined, { cookie });
+    const pool = [...IDEAS];
+    for (let k = pick(4); k > 0; k--) {
+      await call('POST', '/api/wishes', pool.splice(pick(pool.length), 1)[0], { cookie });
+      ideas++;
+    }
     const cuantas = 1 + pick(3);
     for (let k = 0; k < cuantas; k++) {
       // Misma regla que el botón "Al azar" de las quinielas: cualquiera menos uno mismo.
@@ -89,6 +111,7 @@ const pick = (n) => Sorteo.randomInt(n);
     }
   }
   console.log(`· Quinielas: ${total} (de 1 a 3 por invitado), a $${COSTO_CENTS / 100} cada una.`);
+  console.log(`· Ideas de regalo: ${ideas} (de 0 a 3 por invitado).`);
 
   if (conSorteo) {
     await admin('POST', '/start-draw');

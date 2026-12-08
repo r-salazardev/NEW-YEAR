@@ -1235,3 +1235,52 @@ code { font-family: ui-monospace, 'SF Mono', Menlo, monospace; font-size: 0.88em
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* ---------------------------------------------------------------- Ideas de regalo */
+.wish-card {
+  background: var(--surface);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-card);
+  padding: 20px 20px 18px;
+  text-align: center;
+}
+.wish-glyph {
+  width: 44px;
+  height: 44px;
+  margin: 0 auto 10px;
+  border-radius: 14px;
+  display: grid;
+  place-items: center;
+  font-size: 22px;
+  color: var(--accent);
+  background: var(--accent-tint);
+}
+.wish-card h2 { font-family: var(--font-display); font-size: 19px; font-weight: 700; letter-spacing: -0.015em; line-height: 1.25; }
+.wish-card p { color: var(--label-2); font-size: 15px; line-height: 1.4; margin: 6px auto 16px; max-width: 360px; }
+.cell-title.wish-text { white-space: normal; overflow-wrap: anywhere; font-size: 16px; line-height: 1.35; }
+.icon-tile.add-tile { background: var(--accent-tint); color: var(--accent); }
+.cell .wish-input { text-align: left; }
+.section-header h2 .muted { color: var(--label-3); }
+.their-wishes { margin-top: 22px; animation: wish-in 0.35s var(--ease-out, ease-out); }
+.their-wishes[hidden] { display: none; }
+.wish-empty { text-align: center; font-size: 14px; color: var(--label-2); padding: 14px 16px; background: var(--fill); border-radius: 12px; }
+a.cell:hover { background: var(--fill-2); }
+a.cell:active { background: var(--fill-pressed); }
+a.cell .cell-trailing .i { color: var(--label-3); }
+.reveal-ideas {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  justify-content: center;
+  margin: 6px auto 0;
+  max-width: 340px;
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--label-2);
+  text-align: left;
+}
+.reveal-ideas .i { color: var(--accent); flex: none; margin-top: 2px; }
+@keyframes wish-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .their-wishes { animation: none; } }
+.icon-btn.wish-del { width: 34px; height: 34px; flex: none; color: var(--red); background: transparent; font-size: 18px; }
+.icon-btn.wish-del:hover { background: var(--fill); }

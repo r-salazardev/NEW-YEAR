@@ -109,6 +109,22 @@ function noteFor(note, familiesJson, viewerFamily) {
   return !fams.length || (viewerFamily != null && fams.includes(viewerFamily)) ? note : '';
 }
 
+// Ideas de regalo: cada invitado deja sugerencias y SÓLO quien le regala las ve, junto con su
+// papelito (después de sacarlo). Tabla nueva: no toca las existentes.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS wishes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    guest_id INTEGER NOT NULL REFERENCES guests(id) ON DELETE CASCADE,
+    text TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+  CREATE INDEX IF NOT EXISTS wishes_guest ON wishes(guest_id);
+`);
+const MAX_WISHES = 8;
+const MAX_WISH = 120;
+const MAX_WISH_URL = 500;
+
 // Candado a nivel base de datos: nadie puede recibir dos papelitos (giver_id ya es llave primaria,
 // así que nadie puede dar dos).
 db.exec('CREATE UNIQUE INDEX IF NOT EXISTS assignments_receiver_unique ON assignments(receiver_id)');
@@ -365,10 +381,12 @@ const requireAdmin = (req, _res, next) => {
 
 function meInfo(me) {
   if (!me) return null;
-  const a = db.prepare('SELECT drawn_at FROM assignments WHERE giver_id = ?').get(me.id);
+  const a = db.prepare('SELECT drawn_at, receiver_id FROM assignments WHERE giver_id = ?').get(me.id);
   const q = db.prepare('SELECT COUNT(*) AS c FROM quinielas WHERE author_id = ?').get(me.id).c;
+  // Huella de las ideas de a quien le regalo, para que la página se actualice si agrega o cambia alguna.
+  const ideasSig = a?.drawn_at ? crypto.createHash('sha1').update(JSON.stringify(wishesOf(a.receiver_id))).digest('hex').slice(0, 12) : '';
   const owedCents = db.prepare('SELECT COALESCE(SUM(cost_cents), 0) AS t FROM quinielas WHERE author_id = ?').get(me.id).t;
-  return { id: me.id, name: me.name, family: me.family, family_id: me.family_id, hasDrawn: !!a?.drawn_at, quinielas: q, owedCents };
+  return { id: me.id, name: me.name, family: me.family, family_id: me.family_id, hasDrawn: !!a?.drawn_at, quinielas: q, owedCents, ideasSig };
 }
 
 // --- Público --------------------------------------------------------------
@@ -521,12 +539,79 @@ app.delete(
   })
 );
 
+// --- Ideas de regalo --------------------------------------------------------
+const wishesOf = (guestId) => db.prepare('SELECT id, text, url FROM wishes WHERE guest_id = ? ORDER BY id').all(guestId);
+
+/** Valida una idea: texto y/o enlace web. Si sólo pegan un enlace en el texto, se toma como enlace. */
+function cleanWish(body) {
+  let text = String(body?.text ?? '').replace(/\s+/g, ' ').trim();
+  let url = String(body?.url ?? '').trim();
+  if (!url && /^(https?:\/\/|www\.)\S+$/i.test(text)) {
+    url = text;
+    text = '';
+  }
+  if (text.length > MAX_WISH) throw new HttpError(400, `La idea es demasiado larga (máx. ${MAX_WISH} caracteres).`);
+  if (url) {
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = 'https://' + url;
+    let u;
+    try {
+      u = new URL(url);
+    } catch {
+      throw new HttpError(400, 'El enlace no es válido.');
+    }
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || !u.hostname.includes('.')) throw new HttpError(400, 'El enlace no es válido.');
+    url = u.href;
+    if (url.length > MAX_WISH_URL) throw new HttpError(400, 'El enlace es demasiado largo.');
+  }
+  if (!text && !url) throw new HttpError(400, 'Escribe una idea o pega un enlace.');
+  return { text, url };
+}
+
+app.get(
+  '/api/wishes',
+  wrap((req) => wishesOf(requireMe(req).id))
+);
+
+app.post(
+  '/api/wishes',
+  wrap((req) => {
+    const me = requireMe(req);
+    const w = cleanWish(req.body);
+    if (db.prepare('SELECT COUNT(*) AS c FROM wishes WHERE guest_id = ?').get(me.id).c >= MAX_WISHES) {
+      throw new HttpError(400, `Puedes dejar hasta ${MAX_WISHES} ideas. Borra o edita alguna.`);
+    }
+    const { lastInsertRowid } = db.prepare('INSERT INTO wishes (guest_id, text, url) VALUES (?, ?, ?)').run(me.id, w.text, w.url);
+    return { ok: true, id: Number(lastInsertRowid), ...w };
+  })
+);
+
+app.put(
+  '/api/wishes/:id',
+  wrap((req) => {
+    const me = requireMe(req);
+    const w = cleanWish(req.body);
+    const r = db.prepare('UPDATE wishes SET text = ?, url = ? WHERE id = ? AND guest_id = ?').run(w.text, w.url, Number(req.params.id), me.id);
+    if (!r.changes) throw new HttpError(404, 'Idea no encontrada.');
+    return { ok: true, id: Number(req.params.id), ...w };
+  })
+);
+
+app.delete(
+  '/api/wishes/:id',
+  wrap((req) => {
+    const me = requireMe(req);
+    const r = db.prepare('DELETE FROM wishes WHERE id = ? AND guest_id = ?').run(Number(req.params.id), me.id);
+    if (!r.changes) throw new HttpError(404, 'Idea no encontrada.');
+    return { ok: true };
+  })
+);
+
 /** A quién le regala `me`, con la nota sólo si su familia puede verla. */
 function receiverFor(receiverId, me) {
   const r = db
     .prepare('SELECT g.name, f.name AS family, g.note, g.note_families FROM guests g JOIN families f ON f.id = g.family_id WHERE g.id = ?')
     .get(receiverId);
-  return { name: r.name, family: r.family, note: noteFor(r.note, r.note_families, me.family) };
+  return { name: r.name, family: r.family, note: noteFor(r.note, r.note_families, me.family), wishes: wishesOf(receiverId) };
 }
 
 app.post(
@@ -602,7 +687,7 @@ admin.get(
          ORDER BY f.id, g.id`
       )
       .all()
-      .map((g) => ({ ...g, note_families: noteFamilies(g.note_families) }));
+      .map((g) => ({ ...g, note_families: noteFamilies(g.note_families), wishes: wishesOf(g.id) }));
     const families = db
       .prepare(
         `SELECT f.name, (SELECT GROUP_CONCAT(name, ', ') FROM (SELECT name FROM guests WHERE family_id = f.id ORDER BY id)) AS members
@@ -720,6 +805,7 @@ admin.post(
     // Conserva PIN/sesiones de quienes ya existían con el mismo nombre.
     const old = new Map(db.prepare('SELECT id, name, pin_hash, claimed_at, note, note_families FROM guests').all().map((g) => [g.name.toLowerCase(), g]));
     const oldSessions = db.prepare('SELECT token, guest_id, created_at, user_agent FROM sessions').all();
+    const oldWishes = db.prepare('SELECT guest_id, text, url, created_at FROM wishes ORDER BY id').all();
     tx(() => {
       db.exec('DELETE FROM sessions; DELETE FROM predictions; DELETE FROM quinielas; DELETE FROM assignments; DELETE FROM guests; DELETE FROM families;');
       const idMap = new Map();
@@ -735,6 +821,8 @@ admin.post(
       }
       const insS = db.prepare('INSERT INTO sessions (token, guest_id, created_at, user_agent) VALUES (?, ?, ?, ?)');
       for (const s of oldSessions) if (idMap.has(s.guest_id)) insS.run(s.token, idMap.get(s.guest_id), s.created_at, s.user_agent);
+      const insW = db.prepare('INSERT INTO wishes (guest_id, text, url, created_at) VALUES (?, ?, ?, ?)');
+      for (const w of oldWishes) if (idMap.has(w.guest_id)) insW.run(idMap.get(w.guest_id), w.text, w.url, w.created_at);
     });
     return { ok: true, families: families.length, guests: families.reduce((s, f) => s + f.members.length, 0) };
   })
@@ -828,6 +916,16 @@ admin.post(
     }
     db.prepare('UPDATE guests SET note = ?, note_families = ? WHERE id = ?').run(note, JSON.stringify(families), id);
     return { ok: true, note, families };
+  })
+);
+
+// Quitar una idea inapropiada.
+admin.delete(
+  '/wishes/:id',
+  wrap((req) => {
+    const r = db.prepare('DELETE FROM wishes WHERE id = ?').run(Number(req.params.id));
+    if (!r.changes) throw new HttpError(404, 'Idea no encontrada.');
+    return { ok: true };
   })
 );
 
